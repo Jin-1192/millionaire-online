@@ -13018,5 +13018,92 @@ if (typeof _origOnTurnEntered === 'function') {
   }
 })();
 </script>
+  <!-- ==================== 🛡️ 全ルール共通 CPU思考停止・自動復帰ウォッチドッグ ==================== -->
+<script>
+(function installCpuWatchdog() {
+  if (window.__CPU_WATCHDOG_INSTALLED__) return;
+  window.__CPU_WATCHDOG_INSTALLED__ = true;
+
+  let lastSignature = '';
+  let stuckMs = 0;
+  const CHECK_INTERVAL = 500; // 0.5秒ごとに監視
+  const STUCK_LIMIT = 4500;   // 4.5秒間まったく状態が変わらなければ自動復帰
+
+  setInterval(() => {
+    if (typeof state === 'undefined' || !state || !state.players) return;
+    if (state.phase !== 'playing' && state.phase !== 'special') {
+      stuckMs = 0;
+      lastSignature = '';
+      return;
+    }
+
+    // オンラインのゲスト側ではホストが進行管理するため動かない
+    if (typeof online !== 'undefined' && online.active && !online.isHost) {
+      stuckMs = 0;
+      return;
+    }
+
+    // 現在の対象プレイヤーを特定
+    const actorId = (state.phase === 'special' && state.specialAction)
+      ? state.specialAction.playerId
+      : state.currentTurn;
+    const actor = state.players[actorId];
+
+    // 人間のターンなら監視しない
+    if (!actor || !actor.isCpu) {
+      stuckMs = 0;
+      lastSignature = '';
+      return;
+    }
+
+    // 現在のターン・フェーズ・手札枚数の組み合わせで「状態が変わったか」を判定
+    const sig = `${state.phase}|${actorId}|${actor.hand.length}|${state.passCount}|${state.specialAction?.type || ''}|${state.isDramaShowing ? 1 : 0}`;
+    if (sig !== lastSignature) {
+      lastSignature = sig;
+      stuckMs = 0;
+      return;
+    }
+
+    stuckMs += CHECK_INTERVAL;
+    if (stuckMs < STUCK_LIMIT) return;
+
+    // ---- ここから自動復帰処理 ----
+    console.warn('[CPU Watchdog] 思考停止を検知して自動復帰します:', sig);
+    stuckMs = 0;
+
+    // 1. 演出ロックが外れっぱなしになっていたら強制解除
+    if (state.isDramaShowing) {
+      state.isDramaShowing = false;
+    }
+
+    // 2. specialフェーズ（10捨て・7渡し・バフォメット等）で止まっていた場合
+    if (state.phase === 'special') {
+      try {
+        if (typeof executeCpuSpecialAction === 'function') {
+          executeCpuSpecialAction();
+          return;
+        }
+      } catch (e) {
+        console.error('[CPU Watchdog] executeCpuSpecialActionエラー:', e);
+      }
+      // それでも抜けない場合は強制的にplayingへ戻す
+      state.specialAction = null;
+      state.phase = 'playing';
+      if (typeof onTurnEntered === 'function') onTurnEntered(false);
+      return;
+    }
+
+    // 3. playingフェーズで止まっていた場合（パスして次の人へ進める）
+    if (typeof passForPlayer === 'function') {
+      passForPlayer(actorId);
+    } else if (typeof findNextActivePlayer === 'function') {
+      const dir = state.tempTurnDir !== null ? state.tempTurnDir : state.direction;
+      state.currentTurn = findNextActivePlayer(actorId, dir);
+      if (typeof onTurnEntered === 'function') onTurnEntered(false);
+    }
+    if (typeof renderAll === 'function') renderAll();
+  }, CHECK_INTERVAL);
+})();
+</script>
 </body>
 </html>
